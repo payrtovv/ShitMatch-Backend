@@ -1,0 +1,2 @@
+# Render ejecuta el script en Linux, incluso si se edita desde Windows.
+*.sh text eol=lf

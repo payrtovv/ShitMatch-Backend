@@ -1,53 +1,73 @@
-# ShiftMatch — Backend
+# ShiftMatch — Backend en Render con PostgreSQL
+
+El frontend está publicado en **https://shiftmatchh.netlify.app**. El backend usa Django REST Framework con **TokenAuthentication**, no sesiones entre dominios ni JWT. No se habilitan cookies compartidas ni `CORS_ALLOW_CREDENTIALS`.
 
 ## Desarrollo local
+
+Desde la carpeta que contiene `manage.py`:
 
 ```powershell
 py -m venv venv
 .\venv\Scripts\python.exe -m pip install -r requirements.txt
 .\venv\Scripts\python.exe manage.py migrate
-.\venv\Scripts\python.exe manage.py seed_demo
 .\venv\Scripts\python.exe manage.py runserver
 ```
 
-Cuenta demo: `demo` / `demo12345`. Las variables se leen del entorno; Django no carga archivos `.env` automáticamente. Sin variables, funciona en modo local con SQLite en `db.sqlite3`.
+Sin `DATABASE_URL`, se usa SQLite en `backend/db.sqlite3`. `DEBUG` es `False` por defecto; el servidor local sigue accesible por HTTP. Para depurar, exporta `$env:DEBUG = 'True'`. La clave de respaldo es pública y solo sirve para desarrollo local: en Render o con PostgreSQL se exige `SECRET_KEY`.
 
-## Desplegar en Render
+Los archivos `.env.example` y `.env.production.example` documentan las variables; Django no los carga automáticamente. Exporta los valores en el entorno o configúralos desde Render.
 
-Esta carpeta ya es un repositorio Git independiente: sube su contenido a un repositorio de GitHub, con `manage.py` y `render.yaml` en la raíz.
+## Despliegue en Render
 
-1. En Render elige **New → Blueprint** y conecta ese repositorio.
-2. El archivo `render.yaml` propone un servicio Starter y un disco persistente de 1 GB. Ambos son de pago. Revisa el coste antes de confirmar en Render.
-3. Cuando Render lo solicite, configura:
-   - `SECRET_KEY`: una clave privada generada con `python -c "import secrets; print(secrets.token_urlsafe(64))"`.
-   - `CORS_ALLOWED_ORIGINS`: la URL HTTPS exacta de tu frontend, sin barra final. Por ejemplo, `https://shiftmatch-ejemplo.netlify.app`. Puedes obtener esa URL creando primero el sitio en Netlify.
-4. Despliega. El build instala dependencias y recoge archivos estáticos; el arranque aplica migraciones y ejecuta Gunicorn con un worker.
-5. Copia la URL del backend a `VITE_API_URL` en Netlify, añadiendo `/api`, y despliega otra vez el frontend.
-
-El dominio de Render se admite mediante `RENDER_EXTERNAL_HOSTNAME`. Para usar otro dominio añade `ALLOWED_HOSTS`, con nombres separados por comas y sin protocolo ni ruta. `.python-version` selecciona Python 3.14; elimina cualquier `PYTHON_VERSION` antiguo que sobrescriba esta selección.
-
-SQLite se guarda en `/var/data/db.sqlite3`. No elimines el disco si necesitas conservar los datos. Las migraciones deben ejecutarse al arrancar: el disco no está disponible durante el build ni el predeploy. No se suben automáticamente la base local ni sus usuarios.
-
-Para cargar la cuenta demo en producción ejecuta una vez, desde la Shell de Render:
+1. Crea una base PostgreSQL en Render y copia su **Internal Database URL**. La base y el servicio deben estar en la misma región.
+2. En el panel selecciona **New → Web Service**, conecta este repositorio y elige Python. Si `manage.py` está en la raíz del repositorio, deja vacío Root Directory; si subes el proyecto completo en un solo repositorio, usa `backend`.
+3. Usa **Build Command: `./build.sh`**.
+4. Usa **Start Command:**
 
 ```bash
-python manage.py seed_demo
+gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --access-logfile - --error-logfile -
 ```
 
-También puedes registrar una cuenta nueva y usar el botón de datos de ejemplo. La demo tiene turnos del 7 al 13 de diciembre de 2026.
+5. Define las siguientes variables, sustituyendo el dominio de ejemplo por el que asigne Render:
 
-## Variables
+| Variable | Valor |
+| --- | --- |
+| `SECRET_KEY` | Clave privada generada con `python -c "import secrets; print(secrets.token_urlsafe(64))"` |
+| `DEBUG` | `False` |
+| `ALLOWED_HOSTS` (opcional) | Dominios adicionales, por ejemplo `api.ejemplo.com`, sin protocolo ni ruta |
+| `DATABASE_URL` | Internal Database URL de PostgreSQL, copiada desde Render |
+| `CORS_ALLOWED_ORIGINS` | `https://shiftmatchh.netlify.app` |
+| `CSRF_TRUSTED_ORIGINS` | `https://shiftmatchh.netlify.app` |
 
-Consulta `.env.production.example`. `DEBUG=False` exige una `SECRET_KEY`; en producción se habilitan HTTPS, cookies seguras y HSTS. El reconocimiento del proxy HTTPS solo se activa en Render. Nunca subas valores secretos a Git ni copies el `.env.example` de desarrollo a producción.
+Las URLs de los orígenes llevan HTTPS y no terminan en `/`. Render define `RENDER_EXTERNAL_HOSTNAME` automáticamente: Django añade ese host a `ALLOWED_HOSTS` y su origen `https://...` a `CSRF_TRUSTED_ORIGINS`, conservando los valores configurados y evitando duplicados. No necesitas crear esa variable ni copiar manualmente el dominio de Render. `.python-version` selecciona Python 3.14; no lo sobrescribas con una versión incompatible.
 
-Si creas el servicio manualmente, copia `buildCommand`, `startCommand`, variables y disco desde `render.yaml`; ese archivo solo configura automáticamente un despliegue creado como Blueprint.
+`build.sh` instala dependencias, recoge estáticos y aplica migraciones. Tiene finales de línea LF y debe conservar el permiso ejecutable en Git. PostgreSQL está disponible durante el build; ya no se necesita un disco persistente para SQLite ni `SQLITE_PATH`.
 
-## Pruebas
+No se transfieren automáticamente los usuarios ni los datos de la SQLite local. No elimines un disco antiguo de Render si contiene datos que necesitas conservar. El script aplica las migraciones a la nueva base, sin copiar sus registros.
+
+## Conectar Netlify
+
+En el proyecto existente de Netlify define, con alcance de build:
+
+```text
+VITE_API_URL=https://tu-backend.onrender.com/api
+```
+
+Vuelve a desplegar el frontend para incorporar esa dirección. No hay que cambiar los archivos React para conectar la API.
+
+## Verificar
 
 ```powershell
-.\venv\Scripts\python.exe manage.py test
 .\venv\Scripts\python.exe manage.py check
-.\venv\Scripts\python.exe manage.py makemigrations --check --dry-run
+.\venv\Scripts\python.exe manage.py check --deploy
+.\venv\Scripts\python.exe manage.py collectstatic --no-input
+.\venv\Scripts\python.exe manage.py test
 ```
 
-Referencias: [Render: discos](https://render.com/docs/disks), [variables del entorno](https://render.com/docs/environment-variables), [versión de Python](https://render.com/docs/python-version), [WhiteNoise](https://whitenoise.readthedocs.io/en/stable/django.html).
+En el entorno local sin variables, `check --deploy` puede advertir sobre la clave de desarrollo, la redirección HTTPS y HSTS: son valores locales, no la configuración de Render. En Render se requiere una clave privada y se habilitan HTTPS, cookies seguras y HSTS con `DEBUG=False`.
+
+Gunicorn solo se instala en sistemas que no sean Windows. En Windows se utiliza `runserver`; Render ejecuta Linux y utiliza Gunicorn.
+
+La ruta `/api/auth/me/` debe devolver JSON con estado 401 al abrirla sin token. Para probar la app, registra una cuenta desde Netlify y carga datos de ejemplo. El comando opcional `python manage.py seed_demo` crea `demo` / `demo12345` si necesitas esa cuenta de demostración.
+
+Referencias: [Django en Render](https://render.com/docs/deploy-django), [dj-database-url](https://pypi.org/project/dj-database-url/).
